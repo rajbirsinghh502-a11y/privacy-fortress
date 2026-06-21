@@ -13,6 +13,7 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { EncryptionProvider } from '@/context/EncryptionContext';
 import { SessionProvider } from '@/context/SessionContext';
 
 SplashScreen.preventAutoHideAsync();
@@ -41,17 +42,19 @@ export default function RootLayout() {
         <QueryClientProvider client={queryClient}>
           <GestureHandlerRootView style={{ flex: 1 }}>
             <SessionProvider>
-              <Stack
-                screenOptions={{
-                  headerShown: false,
-                  animation: 'fade',
-                  contentStyle: { backgroundColor: '#000000' },
-                }}
-              >
-                <Stack.Screen name="index" />
-                <Stack.Screen name="chat" />
-                <Stack.Screen name="admin/index" />
-              </Stack>
+              <EncryptionProvider>
+                <Stack
+                  screenOptions={{
+                    headerShown: false,
+                    animation: 'fade',
+                    contentStyle: { backgroundColor: '#000000' },
+                  }}
+                >
+                  <Stack.Screen name="index" />
+                  <Stack.Screen name="chat" />
+                  <Stack.Screen name="admin/index" />
+                </Stack>
+              </EncryptionProvider>
             </SessionProvider>
           </GestureHandlerRootView>
         </QueryClientProvider>

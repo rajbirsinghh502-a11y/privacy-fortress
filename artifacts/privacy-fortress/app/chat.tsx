@@ -1,14 +1,14 @@
 import { router } from 'expo-router';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   FlatList,
+  Modal,
   Pressable,
   StyleSheet,
   Text,
   TextInput,
   View,
-  Modal,
 } from 'react-native';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -20,26 +20,34 @@ import { PrivacyOverlay } from '@/components/PrivacyOverlay';
 import { TimeLockoutGate } from '@/components/TimeLockoutGate';
 import { IncognitoWebView } from '@/components/IncognitoWebView';
 import { COLORS, MESSAGE_TTL_MS } from '@/constants';
+import { useEncryption } from '@/context/EncryptionContext';
 import { useSession } from '@/context/SessionContext';
+import { useDeviceIdentity } from '@/hooks/useDeviceIdentity';
 import { useFaceGuardian } from '@/hooks/useFaceGuardian';
 import { useFeatureRegistry } from '@/hooks/useFeatureRegistry';
 import { useP2PChat } from '@/hooks/useP2PChat';
 import { usePanicShake } from '@/hooks/usePanicShake';
 import { useScreenSecurity } from '@/hooks/useScreenSecurity';
-import * as PeerSvc from '@/services/peerService';
 import { wipeAllMessages } from '@/services/database';
 import { wipeMediaStore } from '@/services/mediaStore';
+import * as PeerSvc from '@/services/peerService';
+import { setForceLocked } from '@/services/deviceIdentity';
 
 export default function ChatScreen() {
   const insets = useSafeAreaInsets();
   const { lock } = useSession();
   const { flags } = useFeatureRegistry();
   const { isObscured } = useScreenSecurity();
+  const { isEncrypted, passphrase, setPassphrase, encrypt, decrypt, newPassphrase } = useEncryption();
+  const { deviceId, forceLocked } = useDeviceIdentity();
+
   const [inputText, setInputText] = useState('');
   const [connectId, setConnectId] = useState('');
   const [showConnect, setShowConnect] = useState(false);
   const [showBrowser, setShowBrowser] = useState(false);
   const [showMyId, setShowMyId] = useState(false);
+  const [showEncryption, setShowEncryption] = useState(false);
+  const [passphraseInput, setPassphraseInput] = useState('');
   const listRef = useRef<FlatList>(null);
 
   const messageTTLMs = (flags.messageTTLSeconds ?? 60) * 1000;
@@ -47,12 +55,19 @@ export default function ChatScreen() {
   const { myPeerId, connectionState, messages, connect, sendText, clearAll } =
     useP2PChat(flags.p2pEnabled ?? true, messageTTLMs);
 
-  const triggerPanic = async () => {
+  const triggerPanic = useCallback(async () => {
     PeerSvc.destroyPeer();
     await Promise.allSettled([wipeAllMessages(), wipeMediaStore()]);
+    if (deviceId) await setForceLocked(deviceId, false).catch(() => {});
     lock();
     router.replace('/');
-  };
+  }, [lock, deviceId]);
+
+  useEffect(() => {
+    if (forceLocked) {
+      triggerPanic();
+    }
+  }, [forceLocked]);
 
   usePanicShake(triggerPanic, flags.panicShakeEnabled ?? true);
   useFaceGuardian(triggerPanic, flags.faceGuardianEnabled ?? true);
@@ -66,7 +81,8 @@ export default function ChatScreen() {
   const handleSend = async () => {
     if (!inputText.trim()) return;
     await Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    await sendText(inputText.trim());
+    const content = isEncrypted ? await encrypt(inputText.trim()) : inputText.trim();
+    await sendText(content);
     setInputText('');
   };
 
@@ -97,6 +113,16 @@ export default function ChatScreen() {
     setConnectId('');
   };
 
+  const handleSetPassphrase = () => {
+    setPassphrase(passphraseInput.trim());
+    setShowEncryption(false);
+  };
+
+  const handleGenerateKey = async () => {
+    const p = await newPassphrase();
+    setPassphraseInput(p);
+  };
+
   const connectionColor =
     connectionState === 'connected'
       ? COLORS.accent
@@ -110,11 +136,21 @@ export default function ChatScreen() {
         <View style={[styles.header, { paddingTop: insets.top + 8 }]}>
           <View style={styles.headerLeft}>
             <View style={[styles.dot, { backgroundColor: connectionColor }]} />
-            <Text style={styles.headerTitle}>
-              {connectionState === 'connected' ? 'Connected' : connectionState === 'ready' ? 'Ready' : connectionState}
+            <Text style={styles.headerTitle} numberOfLines={1}>
+              {connectionState === 'connected'
+                ? 'Connected'
+                : connectionState === 'ready'
+                ? 'Ready'
+                : connectionState}
             </Text>
           </View>
           <View style={styles.headerRight}>
+            <Pressable
+              onPress={() => setShowEncryption(true)}
+              style={[styles.iconBtn, isEncrypted && styles.encryptedBtn]}
+            >
+              <Feather name={isEncrypted ? 'lock' : 'unlock'} size={18} color={isEncrypted ? COLORS.accent : COLORS.dimmed} />
+            </Pressable>
             {flags.incognitoWebViewEnabled && (
               <Pressable onPress={() => setShowBrowser(true)} style={styles.iconBtn}>
                 <Feather name="globe" size={20} color={COLORS.dimmed} />
@@ -127,10 +163,17 @@ export default function ChatScreen() {
               <Feather name="trash-2" size={18} color={COLORS.error} />
             </Pressable>
             <Pressable onPress={handleLock} style={styles.iconBtn}>
-              <Feather name="lock" size={20} color={COLORS.dimmed} />
+              <Feather name="log-out" size={20} color={COLORS.dimmed} />
             </Pressable>
           </View>
         </View>
+
+        {isEncrypted && (
+          <View style={styles.encryptedBanner}>
+            <Feather name="shield" size={11} color={COLORS.accent} />
+            <Text style={styles.encryptedBannerText}>End-to-end encrypted</Text>
+          </View>
+        )}
 
         {messages.length === 0 ? (
           <View style={styles.empty}>
@@ -149,9 +192,13 @@ export default function ChatScreen() {
             ref={listRef}
             data={messages}
             keyExtractor={(m) => m.id}
-            renderItem={({ item }) => <MessageBubble message={item} />}
+            renderItem={({ item }) => (
+              <MessageBubble
+                message={item}
+                decrypt={isEncrypted ? decrypt : undefined}
+              />
+            )}
             contentContainerStyle={styles.messageList}
-            scrollEnabled={!!messages.length}
             showsVerticalScrollIndicator={false}
           />
         )}
@@ -164,7 +211,7 @@ export default function ChatScreen() {
             style={styles.input}
             value={inputText}
             onChangeText={setInputText}
-            placeholder="Type a message..."
+            placeholder={isEncrypted ? '🔒 Encrypted message...' : 'Type a message...'}
             placeholderTextColor={COLORS.dimmed}
             selectionColor={COLORS.accent}
             multiline
@@ -184,16 +231,26 @@ export default function ChatScreen() {
 
         <PrivacyOverlay visible={isObscured} />
 
+        {/* My ID modal */}
         <Modal visible={showMyId} transparent animationType="fade" onRequestClose={() => setShowMyId(false)}>
           <Pressable style={styles.modalBackdrop} onPress={() => setShowMyId(false)}>
             <View style={styles.modalCard}>
               <Text style={styles.modalTitle}>Your Peer ID</Text>
               <Text style={styles.peerIdText}>{myPeerId ?? 'Initializing...'}</Text>
-              <Text style={styles.modalHint}>Share this with the person you want to chat with</Text>
+              <Text style={styles.modalHint}>Share this with your chat partner</Text>
+              {deviceId && (
+                <>
+                  <View style={styles.divider} />
+                  <Text style={styles.modalSubtitle}>Device ID</Text>
+                  <Text style={styles.peerIdText}>{deviceId}</Text>
+                  <Text style={styles.modalHint}>Used for admin remote control</Text>
+                </>
+              )}
             </View>
           </Pressable>
         </Modal>
 
+        {/* Connect modal */}
         <Modal visible={showConnect} transparent animationType="slide" onRequestClose={() => setShowConnect(false)}>
           <Pressable style={styles.modalBackdrop} onPress={() => setShowConnect(false)}>
             <View style={styles.modalCard}>
@@ -215,6 +272,44 @@ export default function ChatScreen() {
           </Pressable>
         </Modal>
 
+        {/* Encryption modal */}
+        <Modal visible={showEncryption} transparent animationType="slide" onRequestClose={() => setShowEncryption(false)}>
+          <Pressable style={styles.modalBackdrop} onPress={() => setShowEncryption(false)}>
+            <View style={styles.modalCard}>
+              <View style={styles.encryptionHeader}>
+                <Feather name="shield" size={24} color={COLORS.accent} />
+                <Text style={styles.modalTitle}>E2E Encryption</Text>
+              </View>
+              <Text style={styles.modalHint}>
+                Both devices must use the same passphrase. Generate one here and share it securely.
+              </Text>
+              <TextInput
+                style={styles.connectInput}
+                value={passphraseInput}
+                onChangeText={setPassphraseInput}
+                placeholder="Enter or generate passphrase..."
+                placeholderTextColor={COLORS.dimmed}
+                selectionColor={COLORS.accent}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              <Pressable onPress={handleGenerateKey} style={styles.generateBtn}>
+                <Feather name="refresh-cw" size={14} color={COLORS.accent} />
+                <Text style={styles.generateBtnText}>Generate Random Key</Text>
+              </Pressable>
+              <Pressable onPress={handleSetPassphrase} style={styles.connectBtn}>
+                <Text style={styles.connectBtnText}>Enable Encryption</Text>
+              </Pressable>
+              {isEncrypted && (
+                <Pressable onPress={() => { setPassphrase(''); setShowEncryption(false); }} style={styles.cancelBtn}>
+                  <Text style={styles.cancelBtnText}>Disable Encryption</Text>
+                </Pressable>
+              )}
+            </View>
+          </Pressable>
+        </Modal>
+
+        {/* Incognito browser */}
         <Modal visible={showBrowser} animationType="slide" onRequestClose={() => setShowBrowser(false)}>
           <IncognitoWebView onClose={() => setShowBrowser(false)} />
         </Modal>
@@ -224,10 +319,7 @@ export default function ChatScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: COLORS.background,
-  },
+  container: { flex: 1, backgroundColor: COLORS.background },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -237,50 +329,27 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: COLORS.border,
   },
-  headerLeft: {
+  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 },
+  dot: { width: 8, height: 8, borderRadius: 4 },
+  headerTitle: { color: COLORS.text, fontSize: 15, fontWeight: '600', textTransform: 'capitalize' },
+  headerRight: { flexDirection: 'row', alignItems: 'center', gap: 2 },
+  iconBtn: { padding: 8 },
+  encryptedBtn: { backgroundColor: 'rgba(0,255,133,0.08)', borderRadius: 8 },
+  panicBtn: { backgroundColor: 'rgba(255,68,68,0.1)', borderRadius: 8 },
+  encryptedBanner: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  headerTitle: {
-    color: COLORS.text,
-    fontSize: 16,
-    fontWeight: '600',
-    textTransform: 'capitalize',
-  },
-  headerRight: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-  },
-  iconBtn: {
-    padding: 8,
-  },
-  panicBtn: {
-    backgroundColor: 'rgba(255,68,68,0.1)',
-    borderRadius: 8,
-  },
-  empty: {
-    flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: 6,
+    backgroundColor: 'rgba(0,255,133,0.06)',
+    paddingVertical: 5,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(0,255,133,0.1)',
   },
-  emptyTitle: {
-    color: COLORS.text,
-    fontSize: 18,
-    fontWeight: '600',
-    marginTop: 8,
-  },
-  emptyText: {
-    color: COLORS.dimmed,
-    fontSize: 13,
-  },
+  encryptedBannerText: { color: COLORS.accent, fontSize: 11, fontWeight: '500', letterSpacing: 0.5 },
+  empty: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 10 },
+  emptyTitle: { color: COLORS.text, fontSize: 18, fontWeight: '600', marginTop: 8 },
+  emptyText: { color: COLORS.dimmed, fontSize: 13 },
   myIdBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -293,14 +362,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(0,255,133,0.2)',
   },
-  myIdBtnText: {
-    color: COLORS.accent,
-    fontSize: 13,
-    fontWeight: '500',
-  },
-  messageList: {
-    paddingVertical: 12,
-  },
+  myIdBtnText: { color: COLORS.accent, fontSize: 13, fontWeight: '500' },
+  messageList: { paddingVertical: 12 },
   inputRow: {
     flexDirection: 'row',
     alignItems: 'flex-end',
@@ -331,9 +394,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 2,
   },
-  sendBtnDisabled: {
-    backgroundColor: COLORS.card,
-  },
+  sendBtnDisabled: { backgroundColor: COLORS.card },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0,0,0,0.85)',
@@ -350,15 +411,11 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
     gap: 12,
   },
-  modalTitle: {
-    color: COLORS.text,
-    fontSize: 18,
-    fontWeight: '700',
-    textAlign: 'center',
-  },
+  modalTitle: { color: COLORS.text, fontSize: 18, fontWeight: '700', textAlign: 'center' },
+  modalSubtitle: { color: COLORS.dimmed, fontSize: 12, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 },
   peerIdText: {
     color: COLORS.accent,
-    fontSize: 13,
+    fontSize: 12,
     fontFamily: 'monospace',
     textAlign: 'center',
     backgroundColor: COLORS.background,
@@ -367,11 +424,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
   },
-  modalHint: {
-    color: COLORS.dimmed,
-    fontSize: 12,
-    textAlign: 'center',
-  },
+  modalHint: { color: COLORS.dimmed, fontSize: 12, textAlign: 'center' },
+  divider: { height: 1, backgroundColor: COLORS.border },
   connectInput: {
     backgroundColor: COLORS.background,
     color: COLORS.text,
@@ -388,9 +442,20 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     alignItems: 'center',
   },
-  connectBtnText: {
-    color: '#000000',
-    fontWeight: '700',
-    fontSize: 15,
+  connectBtnText: { color: '#000000', fontWeight: '700', fontSize: 15 },
+  cancelBtn: { borderRadius: 12, paddingVertical: 12, alignItems: 'center' },
+  cancelBtnText: { color: COLORS.error, fontSize: 14, fontWeight: '500' },
+  encryptionHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
+  generateBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    backgroundColor: 'rgba(0,255,133,0.06)',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(0,255,133,0.15)',
   },
+  generateBtnText: { color: COLORS.accent, fontSize: 13, fontWeight: '500' },
 });

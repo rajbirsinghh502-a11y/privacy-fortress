@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import { StyleSheet, View } from 'react-native';
 
 import { ClockDisplay } from '@/components/ClockDisplay';
@@ -9,21 +9,31 @@ import { useSession } from '@/context/SessionContext';
 import { useAdminConfig } from '@/hooks/useAdminConfig';
 import { useBiometricAuth } from '@/hooks/useBiometricAuth';
 import { useCornerSequence } from '@/hooks/useCornerSequence';
+import { useDeviceIdentity } from '@/hooks/useDeviceIdentity';
 
 export default function ClockScreen() {
   const adminStatus = useAdminConfig();
   const { unlock } = useSession();
   const { authenticate } = useBiometricAuth();
+  const { stealthMode, forceLocked } = useDeviceIdentity();
+
+  useEffect(() => {
+    if (forceLocked) {
+      unlock();
+      router.replace('/');
+    }
+  }, [forceLocked]);
 
   const handleSequenceComplete = useCallback(async () => {
     if (adminStatus === 'disabled') return;
+    if (stealthMode) return;
 
     const success = await authenticate();
     if (success) {
       unlock();
       router.replace('/chat');
     }
-  }, [adminStatus, authenticate, unlock]);
+  }, [adminStatus, stealthMode, authenticate, unlock]);
 
   const { onCornerTap } = useCornerSequence(handleSequenceComplete);
 

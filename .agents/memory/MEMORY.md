@@ -1,0 +1,2 @@
+- [Expo screen-capture plugin](expo-screen-capture-plugin.md) — expo-screen-capture must NOT be in app.json plugins array in Expo 54; use programmatically only.
+- [Privacy Fortress architecture](privacy-fortress-arch.md) — stealth clock app; corner tap uses useRef to avoid re-renders; Firebase fails open; peerJS and face-guardian are stubbed for Expo Go.

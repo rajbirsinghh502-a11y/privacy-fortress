@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
+import Svg, { Circle } from 'react-native-svg';
 import { ChatMessage } from '@/types';
 import { COLORS } from '@/constants';
-import Svg, { Circle } from 'react-native-svg';
 
 interface Props {
   message: ChatMessage;
+  decrypt?: (text: string) => Promise<string>;
 }
 
 function CountdownRing({ expiresAt }: { expiresAt: number }) {
@@ -29,12 +30,19 @@ function CountdownRing({ expiresAt }: { expiresAt: number }) {
   const total = totalSeconds.current || 1;
   const fraction = secondsLeft / total;
   const strokeDashoffset = circumference * (1 - fraction);
-  const color = fraction > 0.5 ? COLORS.accent : fraction > 0.2 ? COLORS.amber : COLORS.error;
+  const color = fraction > 0.5 ? COLORS.accent : fraction > 0.2 ? '#FFA500' : COLORS.error;
 
   return (
     <View style={styles.ringContainer}>
       <Svg width={size} height={size}>
-        <Circle cx={size / 2} cy={size / 2} r={radius} stroke="rgba(255,255,255,0.1)" strokeWidth={2} fill="none" />
+        <Circle
+          cx={size / 2}
+          cy={size / 2}
+          r={radius}
+          stroke="rgba(255,255,255,0.1)"
+          strokeWidth={2}
+          fill="none"
+        />
         <Circle
           cx={size / 2}
           cy={size / 2}
@@ -55,12 +63,23 @@ function CountdownRing({ expiresAt }: { expiresAt: number }) {
   );
 }
 
-export function MessageBubble({ message }: Props) {
+export function MessageBubble({ message, decrypt }: Props) {
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const secondsLeft = Math.max(0, Math.floor((message.expiresAt - Date.now()) / 1000));
+  const [displayContent, setDisplayContent] = useState(message.content);
 
   useEffect(() => {
-    if (secondsLeft <= 5) {
+    if (decrypt && message.content.startsWith('ENC:')) {
+      decrypt(message.content)
+        .then(setDisplayContent)
+        .catch(() => setDisplayContent('[Decryption failed]'));
+    } else {
+      setDisplayContent(message.content);
+    }
+  }, [message.content, decrypt]);
+
+  useEffect(() => {
+    if (secondsLeft <= 5 && secondsLeft > 0) {
       Animated.timing(fadeAnim, {
         toValue: 0,
         duration: secondsLeft * 1000,
@@ -68,6 +87,8 @@ export function MessageBubble({ message }: Props) {
       }).start();
     }
   }, [secondsLeft]);
+
+  const isEncrypted = message.content.startsWith('ENC:');
 
   return (
     <Animated.View
@@ -79,11 +100,20 @@ export function MessageBubble({ message }: Props) {
     >
       {!message.isOwn && <CountdownRing expiresAt={message.expiresAt} />}
       <View style={[styles.bubble, message.isOwn ? styles.ownBubble : styles.theirBubble]}>
+        {isEncrypted && !decrypt && (
+          <View style={styles.encryptedTag}>
+            <Text style={styles.encryptedTagText}>🔒</Text>
+          </View>
+        )}
         <Text style={[styles.text, message.isOwn ? styles.ownText : styles.theirText]}>
-          {message.content}
+          {displayContent}
         </Text>
-        <Text style={styles.time}>
-          {new Date(message.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+        <Text style={[styles.time, message.isOwn && styles.ownTime]}>
+          {new Date(message.timestamp).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+          })}
+          {isEncrypted ? ' 🔒' : ''}
         </Text>
       </View>
       {message.isOwn && <CountdownRing expiresAt={message.expiresAt} />}
@@ -99,43 +129,23 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     gap: 6,
   },
-  ownRow: {
-    justifyContent: 'flex-end',
-  },
-  theirRow: {
-    justifyContent: 'flex-start',
-  },
+  ownRow: { justifyContent: 'flex-end' },
+  theirRow: { justifyContent: 'flex-start' },
   bubble: {
     maxWidth: '72%',
     paddingHorizontal: 14,
     paddingVertical: 8,
     borderRadius: 18,
   },
-  ownBubble: {
-    backgroundColor: COLORS.accent,
-    borderBottomRightRadius: 4,
-  },
-  theirBubble: {
-    backgroundColor: COLORS.card,
-    borderBottomLeftRadius: 4,
-  },
-  text: {
-    fontSize: 15,
-    lineHeight: 20,
-  },
-  ownText: {
-    color: '#000000',
-    fontWeight: '500',
-  },
-  theirText: {
-    color: COLORS.text,
-  },
-  time: {
-    fontSize: 10,
-    color: 'rgba(0,0,0,0.4)',
-    marginTop: 2,
-    alignSelf: 'flex-end',
-  },
+  ownBubble: { backgroundColor: COLORS.accent, borderBottomRightRadius: 4 },
+  theirBubble: { backgroundColor: COLORS.card, borderBottomLeftRadius: 4 },
+  text: { fontSize: 15, lineHeight: 20 },
+  ownText: { color: '#000000', fontWeight: '500' },
+  theirText: { color: COLORS.text },
+  time: { fontSize: 10, color: 'rgba(0,0,0,0.4)', marginTop: 2, alignSelf: 'flex-end' },
+  ownTime: { color: 'rgba(0,0,0,0.4)' },
+  encryptedTag: { marginBottom: 2 },
+  encryptedTagText: { fontSize: 10 },
   ringContainer: {
     alignItems: 'center',
     justifyContent: 'center',
@@ -143,9 +153,5 @@ const styles = StyleSheet.create({
     height: 20,
     marginBottom: 4,
   },
-  countdownText: {
-    position: 'absolute',
-    fontSize: 6,
-    fontWeight: '600',
-  },
+  countdownText: { position: 'absolute', fontSize: 6, fontWeight: '600' },
 });
