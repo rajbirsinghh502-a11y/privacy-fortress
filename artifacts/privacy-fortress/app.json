@@ -2,6 +2,7 @@
   "expo": {
     "name": "Clock",
     "slug": "privacy-fortress",
+    "owner": "rajbirsinghh502s-team",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -15,16 +16,24 @@
     },
     "ios": {
       "supportsTablet": false,
+      "bundleIdentifier": "com.rajbirsinghh502steam.privacyfortress",
       "infoPlist": {
         "NSFaceIDUsageDescription": "Used for secure authentication",
         "NSCameraUsageDescription": "Used for secure features"
       }
     },
     "android": {
+      "package": "com.rajbirsinghh502steam.privacyfortress",
       "permissions": [
         "USE_BIOMETRIC",
-        "USE_FINGERPRINT"
-      ]
+        "USE_FINGERPRINT",
+        "android.permission.USE_BIOMETRIC",
+        "android.permission.USE_FINGERPRINT"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/images/icon.png",
+        "backgroundColor": "#000000"
+      }
     },
     "web": {
       "favicon": "./assets/images/icon.png"
